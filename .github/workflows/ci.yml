@@ -9,7 +9,8 @@ on:
 jobs:
   test:
     name: tests (py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    # ubuntu-22.04 ships the full 3.9-3.12 toolcache; newer images have dropped 3.9
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
