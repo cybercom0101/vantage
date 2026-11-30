@@ -16,6 +16,7 @@ _DEFAULT_ADMIN_HINTS = (
     "DOMAIN ADMINS", "ENTERPRISE ADMINS", "SCHEMA ADMINS", "ADMINISTRATORS",
     "DOMAIN CONTROLLERS", "ENTERPRISE DOMAIN CONTROLLERS", "KEY ADMINS",
     "ENTERPRISE KEY ADMINS", "NT AUTHORITY", "LOCAL SYSTEM", "BUILTIN\\",
+    "ACCOUNT OPERATORS", "SERVER OPERATORS", "BACKUP OPERATORS", "PRINT OPERATORS",
 )
 
 
@@ -208,11 +209,16 @@ def detect_delegation(ev: Evidence) -> list[Finding]:
 
 def detect_acls(ev: Evidence) -> list[Finding]:
     dcsync_rights = {"DCSync", "GetChanges", "GetChangesAll"}
+    # Principals that are themselves tier-0: their rights over tier-0 are not an
+    # escalation, so they are not findings. Covers privileged built-in groups
+    # (Account/Server/Backup/Print Operators, etc.) whether or not the name hints
+    # catch them.
+    privileged = {p.name for p in ev.principals if p.high_value or p.admin_count}
     buckets: dict[tuple, set] = {}
     for a in ev.aces:
         if not a.target_high_value:
             continue
-        if _is_default_admin(a.principal_name):
+        if _is_default_admin(a.principal_name) or a.principal_name in privileged:
             continue
         kind = "dcsync" if a.right in dcsync_rights else "privesc"
         buckets.setdefault((kind,), set()).add(

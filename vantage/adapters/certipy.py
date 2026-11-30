@@ -45,7 +45,12 @@ def load(path: str) -> Evidence:
 
     ev = Evidence()
 
-    for entry in (doc.get("Certificate Templates") or {}).values():
+    # When Certipy finds nothing, these are strings like "[!] Could not find any
+    # CAs" instead of dicts. Treat any non-dict as "no entries".
+    def _entries(value):
+        return value.values() if isinstance(value, dict) else []
+
+    for entry in _entries(doc.get("Certificate Templates")):
         if not isinstance(entry, dict):
             continue
         vulns = _find_vulns(entry)
@@ -60,7 +65,7 @@ def load(path: str) -> Evidence:
             vulnerabilities=vulns,
         ))
 
-    for entry in (doc.get("Certificate Authorities") or {}).values():
+    for entry in _entries(doc.get("Certificate Authorities")):
         if not isinstance(entry, dict):
             continue
         vulns = _find_vulns(entry)

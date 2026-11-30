@@ -135,6 +135,7 @@ def load(path: str) -> Evidence:
                     constrained_delegation_targets=[str(s) for s in ccd],
                     pwd_last_set=_coerce_int(props.get("pwdlastset")),
                     operating_system=props.get("operatingsystem"),
+                    is_dc=_as_bool(props.get("isdc")),
                 ))
 
             aces = obj.get("Aces") or []

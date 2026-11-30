@@ -137,3 +137,42 @@ def test_report_renders_full():
                  sources=ev.sources)
     assert out.startswith("<!DOCTYPE html>")
     assert "Quick wins" in out and "DCSync" in out
+
+
+# --- regression tests from real redteam.corp lab data -------------------------
+def test_certipy_empty_result_is_not_a_crash(tmp_path):
+    # Certipy v5.1.0 writes string messages, not dicts, when nothing is found.
+    f = tmp_path / "c.json"
+    f.write_text(json.dumps({
+        "Certificate Authorities": "[!] Could not find any CAs",
+        "Certificate Templates": "[!] Could not find any certificate templates"}))
+    ev = certipy.load(str(f))
+    assert ev.templates == []
+
+
+def test_dc_detected_via_isdc_property(tmp_path):
+    # SharpHound CE marks DCs with an isdc property; the Domain Controllers
+    # group's Members list is empty, so group membership alone misses it.
+    d = tmp_path / "bh"
+    d.mkdir()
+    (d / "x_computers.json").write_text(json.dumps({
+        "meta": {"type": "computers", "version": 5, "count": 1},
+        "data": [{"ObjectIdentifier": "S-1-5-21-1-2-3-1000",
+                  "Properties": {"name": "DC-01.X", "isdc": True, "enabled": True,
+                                 "unconstraineddelegation": True}, "Aces": []}]}))
+    ev = bloodhound.load(str(d))
+    dc = [p for p in ev.principals if p.name == "DC-01.X"][0]
+    assert dc.is_dc is True
+    # and it is excluded from the unconstrained-delegation finding
+    assert not any(f.id == "deleg-unconstrained" for f in run_all(ev))
+
+
+def test_acl_skips_privileged_principal_over_tier0():
+    from vantage.schema import Ace, Evidence, Kind, Principal
+    from vantage.findings import detect_acls
+    ev = Evidence()
+    ev.principals.append(Principal(name="ACCOUNT OPERATORS@X", kind=Kind.GROUP, high_value=True))
+    ev.aces.append(Ace(target_name="GPO CREATOR OWNERS@X", target_kind=Kind.GROUP,
+                       target_high_value=True, principal_name="ACCOUNT OPERATORS@X",
+                       principal_kind=Kind.GROUP, right="GenericAll"))
+    assert detect_acls(ev) == []
