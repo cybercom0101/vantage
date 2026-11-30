@@ -35,6 +35,8 @@ class Principal:
     pwd_last_set: Optional[int] = None        # epoch seconds, -1/0 = never
     operating_system: Optional[str] = None    # computers only
     is_dc: Optional[bool] = None              # computers only
+    passwd_notreqd: Optional[bool] = None     # UAC PASSWD_NOTREQD
+    description: Optional[str] = None          # AD description attribute
 
 
 @dataclass
@@ -107,6 +109,8 @@ class Evidence:
     templates: list[CertTemplate] = field(default_factory=list)
     policy: Optional[PasswordPolicy] = None
     sources: list[SourceMeta] = field(default_factory=list)
+    # group SID -> direct member SIDs (for transitive privileged-membership checks)
+    group_members: dict[str, list[str]] = field(default_factory=dict)
 
     def merge(self, other: "Evidence") -> None:
         self.principals += other.principals
@@ -117,3 +121,4 @@ class Evidence:
         if other.policy is not None:
             self.policy = other.policy
         self.sources += other.sources
+        self.group_members.update(other.group_members)

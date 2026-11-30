@@ -43,11 +43,12 @@ Derived strictly from the fields present in the input, never guessed:
 
 - **AD CS**: ESC1–ESC16 flagged by Certipy, each with its specific attack note and fix.
 - **Kerberos**: Kerberoastable accounts (privileged ones ranked higher), AS-REP roastable accounts.
-- **Delegation**: unconstrained delegation on non-DC hosts, constrained delegation.
-- **ACL abuse**: DCSync rights and dangerous control (GenericAll, WriteDacl, ForceChangePassword, AddKeyCredentialLink, …) held by non-tier-0 principals over high-value objects.
+- **Delegation**: unconstrained delegation on non-DC hosts, constrained delegation, and resource-based constrained delegation (RBCD / `AllowedToAct` host takeover).
+- **ACL abuse**: DCSync rights (including over the domain root) and dangerous control (GenericAll, WriteDacl, WriteOwner, ForceChangePassword, AddKeyCredentialLink, …) held by non-tier-0 principals over high-value objects.
+- **Privileged access**: shadow admins reaching a tier-0 or DC-privileged group directly or through nested groups (incl. DnsAdmins).
 - **Network**: SMB signing not required (relay), SMBv1 enabled; DCs flagged specially.
 - **Access**: credentials NetExec already confirmed as local admin (`Pwn3d!`).
-- **Credentials**: weak domain password policy, plus a safe **password-spray budget** computed from the lockout policy.
+- **Credentials**: weak domain password policy (plus a safe **password-spray budget** from the lockout policy), accounts flagged PASSWD_NOTREQD, and passwords left in account description/notes fields.
 
 Each finding carries a MITRE ATT&CK technique and control references for **UAE IA,
 CBUAE and DFSA**, matching the companion

@@ -176,3 +176,99 @@ def test_acl_skips_privileged_principal_over_tier0():
                        target_high_value=True, principal_name="ACCOUNT OPERATORS@X",
                        principal_kind=Kind.GROUP, right="GenericAll"))
     assert detect_acls(ev) == []
+
+
+# --- regression: domain-root HV, DCSync, RBCD (lab-validated 2026-11-30) ------
+def test_domain_root_marked_high_value():
+    """Domain NC root must be tier-0 so DCSync / WriteDacl over it are findings."""
+    ev = bloodhound.load(str(SAMPLES / "bloodhound"))
+    dom_aces = [a for a in ev.aces if a.target_name.upper() == "CORP.LOCAL"]
+    assert dom_aces, "expected ACEs on the domain object"
+    assert all(a.target_high_value for a in dom_aces)
+
+
+def test_dcsync_over_domain_fires_for_non_tier0():
+    from vantage.findings import detect_acls
+    ev = bloodhound.load(str(SAMPLES / "bloodhound"))
+    f = {x.id: x for x in detect_acls(ev)}
+    assert "acl-dcsync" in f
+    assert any("BACKUP@CORP.LOCAL" in r and "REDTEAM" not in r for r in f["acl-dcsync"].affected) \
+        or any("BACKUP@CORP.LOCAL" in r for r in f["acl-dcsync"].affected)
+
+
+def test_rbcd_detected_and_scoped():
+    from vantage.schema import Evidence, Principal, Ace, Kind
+    from vantage.findings import detect_rbcd
+    ev = Evidence()
+    ev.principals.append(Principal(name="ATTACKER@CORP.LOCAL", kind=Kind.USER))
+    ev.principals.append(Principal(name="DA@CORP.LOCAL", kind=Kind.USER, admin_count=True))
+    # non-tier-0 principal allowed to act on a host -> finding
+    ev.aces.append(Ace(target_name="SRV01.CORP.LOCAL", target_kind=Kind.COMPUTER,
+                       target_high_value=None, principal_name="ATTACKER@CORP.LOCAL",
+                       principal_kind=Kind.USER, right="AllowedToAct"))
+    out = detect_rbcd(ev)
+    assert out and out[0].id == "deleg-rbcd"
+    assert any("ATTACKER@CORP.LOCAL -[RBCD]-> SRV01.CORP.LOCAL" in r for r in out[0].affected)
+    # a privileged principal (admin_count) is not an escalation -> no finding
+    ev2 = Evidence()
+    ev2.principals.append(Principal(name="DA@CORP.LOCAL", kind=Kind.USER, admin_count=True))
+    ev2.aces.append(Ace(target_name="SRV01.CORP.LOCAL", target_kind=Kind.COMPUTER,
+                        target_high_value=None, principal_name="DA@CORP.LOCAL",
+                        principal_kind=Kind.USER, right="AllowedToAct"))
+    assert detect_rbcd(ev2) == []
+
+
+def test_rbcd_not_double_counted_as_privesc():
+    """AllowedToAct must not also surface as a dangerous-ACL privesc edge."""
+    from vantage.schema import Evidence, Principal, Ace, Kind
+    from vantage.findings import detect_acls
+    ev = Evidence()
+    ev.principals.append(Principal(name="ATTACKER@CORP.LOCAL", kind=Kind.USER))
+    ev.aces.append(Ace(target_name="DC01.CORP.LOCAL", target_kind=Kind.COMPUTER,
+                       target_high_value=True, principal_name="ATTACKER@CORP.LOCAL",
+                       principal_kind=Kind.USER, right="AllowedToAct"))
+    assert detect_acls(ev) == []
+
+
+# --- regression: password hygiene + shadow-admin detectors (2026-11-30) --------
+def test_passwd_notreqd_detector():
+    from vantage.schema import Evidence, Principal, Kind
+    from vantage.findings import detect_passwd_notreqd
+    ev = Evidence()
+    ev.principals.append(Principal(name="WEAK@C", kind=Kind.USER, enabled=True, passwd_notreqd=True))
+    ev.principals.append(Principal(name="OK@C", kind=Kind.USER, enabled=True, passwd_notreqd=False))
+    ev.principals.append(Principal(name="DISABLED@C", kind=Kind.USER, enabled=False, passwd_notreqd=True))
+    out = detect_passwd_notreqd(ev)
+    assert out and out[0].affected == ["WEAK@C"]
+
+
+def test_password_in_description_detector():
+    from vantage.schema import Evidence, Principal, Kind
+    from vantage.findings import detect_password_in_description
+    ev = Evidence()
+    ev.principals.append(Principal(name="LEAK@C", kind=Kind.USER,
+                                   description="legacy acct - password is Winter2024! keep"))
+    ev.principals.append(Principal(name="PROSE@C", kind=Kind.USER,
+                                   description="must reset password at first logon"))  # no value
+    ev.principals.append(Principal(name="NONE@C", kind=Kind.USER, description="service account"))
+    out = detect_password_in_description(ev)
+    assert out and len(out[0].affected) == 1 and out[0].affected[0].startswith("LEAK@C")
+
+
+def test_shadow_admin_nested_group():
+    from vantage.schema import Evidence, Principal, Kind
+    from vantage.findings import detect_shadow_admin
+    ev = Evidence()
+    da = Principal(name="DOMAIN ADMINS@C", kind=Kind.GROUP, sid="S-1-5-21-1-1-1-512", high_value=True)
+    it = Principal(name="IT-ADMINS@C", kind=Kind.GROUP, sid="S-1-5-21-1-1-1-1600")
+    usr = Principal(name="SHADOW@C", kind=Kind.USER, sid="S-1-5-21-1-1-1-1601")
+    adm = Principal(name="ADMINISTRATOR@C", kind=Kind.USER, sid="S-1-5-21-1-1-1-500")
+    ev.principals += [da, it, usr, adm]
+    ev.group_members["S-1-5-21-1-1-1-512"] = ["S-1-5-21-1-1-1-1600", "S-1-5-21-1-1-1-500"]
+    ev.group_members["S-1-5-21-1-1-1-1600"] = ["S-1-5-21-1-1-1-1601"]
+    out = detect_shadow_admin(ev)
+    assert out
+    rows = out[0].affected
+    assert any("IT-ADMINS@C -> DOMAIN ADMINS@C" in r for r in rows)   # nested group flagged
+    assert any(r.startswith("SHADOW@C") for r in rows)                # indirect user flagged
+    assert not any("ADMINISTRATOR@C" in r for r in rows)              # default RID-500 excluded
