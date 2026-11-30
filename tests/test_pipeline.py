@@ -139,7 +139,7 @@ def test_report_renders_full():
     assert "Quick wins" in out and "DCSync" in out
 
 
-# --- regression tests from real redteam.corp lab data -------------------------
+# --- regression tests from a live AD lab validation run -----------------------
 def test_certipy_empty_result_is_not_a_crash(tmp_path):
     # Certipy v5.1.0 writes string messages, not dicts, when nothing is found.
     f = tmp_path / "c.json"
