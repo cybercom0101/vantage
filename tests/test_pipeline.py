@@ -1,0 +1,139 @@
+"""End-to-end and unit tests. Run: python3 -m pytest  (from repo root)."""
+from __future__ import annotations
+
+import json
+import pathlib
+
+import pytest
+
+from vantage.adapters import AdapterError, bloodhound, certipy, netexec, policy
+from vantage.cli import _enrich
+from vantage.findings import run_all, spray_budget
+from vantage.rank import rank
+from vantage.report import render
+from vantage.schema import Evidence, Kind
+
+SAMPLES = pathlib.Path(__file__).resolve().parent.parent / "samples"
+
+
+def _full_evidence() -> Evidence:
+    ev = Evidence()
+    ev.merge(bloodhound.load(str(SAMPLES / "bloodhound")))
+    ev.merge(certipy.load(str(SAMPLES / "certipy.json")))
+    ev.merge(netexec.load(str(SAMPLES / "netexec.log")))
+    ev.merge(policy.load(str(SAMPLES / "netaccounts.txt")))
+    _enrich(ev)
+    return ev
+
+
+# --- adapters -----------------------------------------------------------------
+def test_bloodhound_parses_and_marks_dc():
+    ev = bloodhound.load(str(SAMPLES / "bloodhound"))
+    comps = {p.name: p for p in ev.principals if p.kind is Kind.COMPUTER}
+    assert comps["DC01.CORP.LOCAL"].is_dc is True
+    assert comps["WS01.CORP.LOCAL"].is_dc is not True
+    rights = {(a.principal_name, a.right, a.target_name) for a in ev.aces}
+    assert ("HELPDESK@CORP.LOCAL", "GenericAll", "DOMAIN ADMINS@CORP.LOCAL") in rights
+    assert ("BACKUP@CORP.LOCAL", "GetChangesAll", "CORP.LOCAL") in rights
+
+
+def test_bloodhound_refuses_legacy(tmp_path):
+    f = tmp_path / "legacy.json"
+    f.write_text(json.dumps({"users": [{"Name": "x"}]}))
+    with pytest.raises(AdapterError):
+        bloodhound.load(str(f))
+
+
+def test_certipy_parses_only_vulnerable():
+    ev = certipy.load(str(SAMPLES / "certipy.json"))
+    names = {t.name for t in ev.templates}
+    assert "CorpUser" in names and "WebServerDup" in names
+    assert "CleanTemplate" not in names           # clean template ignored
+    escs = {e for t in ev.templates for e in t.vulnerabilities}
+    assert {"ESC1", "ESC4", "ESC8"} <= escs
+
+
+def test_certipy_refuses_non_certipy(tmp_path):
+    f = tmp_path / "x.json"
+    f.write_text(json.dumps({"something": "else"}))
+    with pytest.raises(AdapterError):
+        certipy.load(str(f))
+
+
+def test_netexec_parses_hosts_and_admin():
+    ev = netexec.load(str(SAMPLES / "netexec.log"))
+    by = {h.name: h for h in ev.hosts}
+    assert by["DC01"].signing is True and by["WS01"].signing is False
+    assert by["WS02"].smbv1 is True
+    admins = {c.principal for c in ev.credentials if c.admin}
+    assert "corp.local\\svc-sql" in admins
+    assert all(not (c.admin and c.principal == "corp.local\\jdoe") for c in ev.credentials)
+
+
+def test_policy_parses_no_lockout():
+    ev = policy.load(str(SAMPLES / "netaccounts.txt"))
+    assert ev.policy.lockout_threshold == 0
+    assert ev.policy.min_length == 7
+
+
+def test_netexec_refuses_garbage(tmp_path):
+    f = tmp_path / "x.log"
+    f.write_text("nothing to see here\n")
+    with pytest.raises(AdapterError):
+        netexec.load(str(f))
+
+
+# --- detectors ----------------------------------------------------------------
+def test_detectors_expected_findings():
+    ev = _full_evidence()
+    ids = {f.id for f in run_all(ev)}
+    for expected in ("acl-dcsync", "acl-privesc", "kerberoast-admin", "asrep",
+                     "deleg-unconstrained", "smb-signing", "smbv1",
+                     "admin-access", "password-policy"):
+        assert expected in ids, expected
+    assert any(f.id.startswith("adcs-esc1") for f in run_all(ev))
+
+
+def test_dc_excluded_from_unconstrained():
+    ev = _full_evidence()
+    deleg = [f for f in run_all(ev) if f.id == "deleg-unconstrained"][0]
+    assert any("WS01" in a for a in deleg.affected)
+    assert not any("DC01" in a for a in deleg.affected)   # DC legitimately delegates
+
+
+def test_krbtgt_not_kerberoasted():
+    ev = _full_evidence()
+    for f in run_all(ev):
+        if f.id.startswith("kerberoast"):
+            assert not any("KRBTGT" in a.upper() for a in f.affected)
+
+
+def test_spray_budget_unlimited():
+    ev = _full_evidence()
+    assert spray_budget(ev)["unlimited"] is True
+
+
+# --- ranking & report ---------------------------------------------------------
+def test_ranking_is_deterministic():
+    ev = _full_evidence()
+    f = run_all(ev)
+    assert [x.id for x in rank(f)] == [x.id for x in rank(list(reversed(f)))]
+
+
+def test_report_escapes_html(tmp_path):
+    ev = bloodhound.load(str(SAMPLES / "bloodhound"))
+    # inject a hostile name
+    ev.principals[0].name = "<script>alert(1)</script>@CORP"
+    ev.principals[0].has_spn = True
+    ev.principals[0].admin_count = True
+    out = render(run_all(ev), engagement="x", budget=None, sources=ev.sources)
+    assert "<script>alert(1)</script>" not in out
+    assert "&lt;script&gt;" in out
+
+
+def test_report_renders_full():
+    ev = _full_evidence()
+    out = render(rank(run_all(ev)), engagement="CORP", budget=spray_budget(ev),
+                 sources=ev.sources)
+    assert out.startswith("<!DOCTYPE html>")
+    assert "Quick wins" in out and "DCSync" in out

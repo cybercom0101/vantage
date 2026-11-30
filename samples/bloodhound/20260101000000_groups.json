@@ -1,0 +1,43 @@
+{
+ "meta": {
+  "type": "groups",
+  "count": 2,
+  "version": 5,
+  "methods": 0
+ },
+ "data": [
+  {
+   "ObjectIdentifier": "S-1-5-21-1004-2005-3006-512",
+   "Properties": {
+    "name": "DOMAIN ADMINS@CORP.LOCAL",
+    "domain": "CORP.LOCAL",
+    "highvalue": true,
+    "admincount": true
+   },
+   "Members": [],
+   "Aces": [
+    {
+     "PrincipalSID": "S-1-5-21-1004-2005-3006-1106",
+     "PrincipalType": "User",
+     "RightName": "GenericAll",
+     "IsInherited": false
+    }
+   ]
+  },
+  {
+   "ObjectIdentifier": "S-1-5-21-1004-2005-3006-516",
+   "Properties": {
+    "name": "DOMAIN CONTROLLERS@CORP.LOCAL",
+    "domain": "CORP.LOCAL",
+    "highvalue": true
+   },
+   "Members": [
+    {
+     "ObjectIdentifier": "S-1-5-21-1004-2005-3006-1000",
+     "ObjectType": "Computer"
+    }
+   ],
+   "Aces": []
+  }
+ ]
+}

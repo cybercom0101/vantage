@@ -1,0 +1,37 @@
+{
+  "Certificate Authorities": {
+    "0": {
+      "CA Name": "CORP-CA",
+      "DNS Name": "dc01.corp.local",
+      "Enabled": true,
+      "[!] Vulnerabilities": {
+        "ESC8": "Web Enrollment is enabled over HTTP and NTLM relay to the enrollment endpoint is possible."
+      }
+    }
+  },
+  "Certificate Templates": {
+    "0": {
+      "Template Name": "CorpUser",
+      "Certificate Authorities": ["CORP-CA"],
+      "Enabled": true,
+      "Client Authentication": true,
+      "Enrollee Supplies Subject": true,
+      "[!] Vulnerabilities": {
+        "ESC1": "'CORP.LOCAL\\Domain Users' can enroll, enrollee supplies subject and the template allows client authentication."
+      }
+    },
+    "1": {
+      "Template Name": "WebServerDup",
+      "Certificate Authorities": ["CORP-CA"],
+      "Enabled": true,
+      "[!] Vulnerabilities": {
+        "ESC4": "'CORP.LOCAL\\Domain Users' has dangerous write permissions (WriteDacl) over the template."
+      }
+    },
+    "2": {
+      "Template Name": "CleanTemplate",
+      "Certificate Authorities": ["CORP-CA"],
+      "Enabled": true
+    }
+  }
+}

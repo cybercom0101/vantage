@@ -1,0 +1,10 @@
+Force user logoff how long after time expires?:       Never
+Minimum password age (days):                          1
+Maximum password age (days):                          90
+Minimum password length:                              7
+Length of password history maintained:                12
+Lockout threshold:                                    Never
+Lockout duration (minutes):                           30
+Lockout observation window (minutes):                 30
+Computer role:                                        PRIMARY
+The command completed successfully.

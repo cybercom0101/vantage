@@ -1,0 +1,8 @@
+SMB         10.10.10.10     445    DC01             [*] Windows Server 2019 Build 17763 x64 (name:DC01) (domain:corp.local) (signing:True) (SMBv1:False)
+SMB         10.10.10.21     445    WS01             [*] Windows 10 Build 19041 x64 (name:WS01) (domain:corp.local) (signing:False) (SMBv1:False)
+SMB         10.10.10.22     445    WS02             [*] Windows 10 Build 19041 x64 (name:WS02) (domain:corp.local) (signing:False) (SMBv1:True)
+SMB         10.10.10.30     445    FILE01           [*] Windows Server 2012 R2 Build 9600 x64 (name:FILE01) (domain:corp.local) (signing:False) (SMBv1:True)
+SMB         10.10.10.21     445    WS01             [+] corp.local\jdoe:Autumn2026! 
+SMB         10.10.10.21     445    WS01             [+] corp.local\svc-sql:Sql_Svc_2021 (Pwn3d!)
+SMB         10.10.10.30     445    FILE01           [+] corp.local\svc-sql:Sql_Svc_2021 (Pwn3d!)
+SMB         10.10.10.22     445    WS02             [-] corp.local\jdoe:WrongPass STATUS_LOGON_FAILURE
