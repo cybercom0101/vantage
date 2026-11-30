@@ -1,5 +1,10 @@
 # Vantage
 
+[![CI](https://github.com/cybercom0101/vantage/actions/workflows/ci.yml/badge.svg)](https://github.com/cybercom0101/vantage/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](#install-optional)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 Internal / Active Directory **quick-wins triage**. Point it at the output of the
 tools you already run on an internal engagement and it ranks the fastest paths
 to impact into a single report, with an attack note, a fix, and the UAE control

@@ -7,4 +7,4 @@ schema, and ranks the fastest paths to impact into a single report.
 Standard library only. No network calls. Read-only: it parses files you
 already collected and never touches a live target.
 """
-__version__ = "0.1.0"
+__version__ = "1.0.0"
