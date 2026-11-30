@@ -24,7 +24,7 @@ _INTERESTING_RIGHTS = {
     "GenericAll", "GenericWrite", "WriteDacl", "WriteOwner", "Owns",
     "AllExtendedRights", "ForceChangePassword", "AddKeyCredentialLink",
     "AddMember", "AddSelf", "WriteSPN", "ReadGMSAPassword", "ReadLAPSPassword",
-    "DCSync", "GetChanges", "GetChangesAll",
+    "DCSync", "GetChanges", "GetChangesAll", "AllowedToAct",
 }
 _TYPE_TO_KIND = {"users": Kind.USER, "computers": Kind.COMPUTER, "groups": Kind.GROUP}
 
@@ -106,6 +106,10 @@ def load(path: str) -> Evidence:
             high_value = _as_bool(props.get("highvalue"))
             if high_value is None and _rid(sid) in _HIGH_VALUE_RIDS:
                 high_value = True
+            # The domain naming-context root is tier-0: control of it (DCSync,
+            # WriteDacl, GenericAll) is a domain-takeover path.
+            if otype == "domains":
+                high_value = True
             if sid:
                 sid_index[sid] = (name, kind)
 
@@ -136,9 +140,26 @@ def load(path: str) -> Evidence:
                     pwd_last_set=_coerce_int(props.get("pwdlastset")),
                     operating_system=props.get("operatingsystem"),
                     is_dc=_as_bool(props.get("isdc")),
+                    passwd_notreqd=_as_bool(props.get("passwordnotreqd")),
+                    description=props.get("description"),
                 ))
 
-            aces = obj.get("Aces") or []
+            # Record group membership (direct) for transitive privilege checks.
+            if otype == "groups" and sid:
+                ev.group_members[sid] = [
+                    m["ObjectIdentifier"] for m in (obj.get("Members") or [])
+                    if m.get("ObjectIdentifier")
+                ]
+
+            aces = list(obj.get("Aces") or [])
+            # Resource-based constrained delegation: SharpHound records it as the
+            # target computer's AllowedToAct list, not an ACE. Normalise each entry
+            # into a synthetic ACE so the RBCD detector can reason over it.
+            for e in obj.get("AllowedToAct") or []:
+                psid = e.get("ObjectIdentifier")
+                if psid:
+                    aces.append({"RightName": "AllowedToAct", "PrincipalSID": psid,
+                                 "PrincipalType": e.get("ObjectType")})
             if aces:
                 pending_aces.append((name, kind or Kind.GROUP, high_value, aces))
 

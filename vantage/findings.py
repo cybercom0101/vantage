@@ -7,9 +7,21 @@ live action - this module only reasons over already-collected data.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from .schema import Evidence, Kind
+
+# Privileged-group well-known RIDs (tier-0 / high-value) and dangerous groups
+# that grant code execution on a DC even though they are not RID-keyed.
+_PRIV_GROUP_RIDS = {"512", "516", "518", "519", "520", "544", "548", "549", "551"}
+_DANGEROUS_GROUP_NAMES = ("DNSADMINS",)
+# A credential sitting in a description/notes field: a password keyword, a
+# separator, then a value that contains a digit or symbol (so "password is
+# required" and similar prose don't match).
+_DESC_CRED_RE = re.compile(
+    r"(?i)\b(pass(?:word)?|passwd|pwd|pw|cred(?:ential)?s?|login)\b\s*(?:is|was|[:=])\s*"
+    r"(\S*(?:\d|[^\w\s])\S*)")
 
 EFFORT_ORDER = ["trivial", "low", "moderate", "high"]
 _DEFAULT_ADMIN_HINTS = (
@@ -216,6 +228,8 @@ def detect_acls(ev: Evidence) -> list[Finding]:
     privileged = {p.name for p in ev.principals if p.high_value or p.admin_count}
     buckets: dict[tuple, set] = {}
     for a in ev.aces:
+        if a.right == "AllowedToAct":        # RBCD is handled by detect_rbcd
+            continue
         if not a.target_high_value:
             continue
         if _is_default_admin(a.principal_name) or a.principal_name in privileged:
@@ -253,6 +267,132 @@ def detect_acls(ev: Evidence) -> list[Finding]:
             controls=["UAE IA T5.2.3", "UAE IA T5.2.4", "CBUAE Art 8.6.3"],
             references=["MITRE ATT&CK T1098"], affected=rows))
     return out
+
+
+def detect_rbcd(ev: Evidence) -> list[Finding]:
+    # Resource-based constrained delegation: a non-tier-0 principal listed in a
+    # host's msDS-AllowedToActOnBehalfOfOtherIdentity can request a ticket as any
+    # user (incl. a Domain Admin) to that host and take it over. Host takeover is
+    # a quick win regardless of the host's own tier, so this is not tier-0 scoped.
+    privileged = {p.name for p in ev.principals if p.high_value or p.admin_count}
+    rows = set()
+    for a in ev.aces:
+        if a.right != "AllowedToAct":
+            continue
+        if _is_default_admin(a.principal_name) or a.principal_name in privileged:
+            continue
+        rows.add(f"{a.principal_name} -[RBCD]-> {a.target_name}")
+    if not rows:
+        return []
+    rows = sorted(rows)
+    return [Finding(
+        id="deleg-rbcd", title="Resource-based constrained delegation (host takeover)",
+        impact=88, effort="low", category="Delegation",
+        technique="T1558 Kerberos delegation abuse",
+        summary=f"{len(rows)} host(s) let a non-tier-0 principal act on their behalf",
+        attack="Each listed principal is set in msDS-AllowedToActOnBehalfOfOtherIdentity on "
+               "the target host, so whoever controls it can request a service ticket as any "
+               "user - including a Domain Admin - to that host and fully compromise it.",
+        fix="Clear msDS-AllowedToActOnBehalfOfOtherIdentity on these hosts unless the "
+            "delegation is required, and restrict who can write it (lower the machine account "
+            "quota and tighten computer-object ACLs).",
+        controls=["UAE IA T5.2.3", "CBUAE Art 8.6.3"],
+        references=["MITRE ATT&CK T1558"], affected=rows)]
+
+
+def detect_passwd_notreqd(ev: Evidence) -> list[Finding]:
+    rows = sorted(p.name for p in ev.principals
+                  if p.kind is Kind.USER and p.passwd_notreqd and _enabled_ok(p.enabled))
+    if not rows:
+        return []
+    return [Finding(
+        id="cred-passwd-notreqd", title="Accounts with 'password not required'",
+        impact=70, effort="low", category="Credentials",
+        technique="T1078 Valid Accounts",
+        summary=f"{len(rows)} enabled account(s) have the PASSWD_NOTREQD flag",
+        attack="These accounts may hold an empty password and some can authenticate with a blank "
+               "password - an easy foothold that also survives password-policy tightening.",
+        fix="Clear the ADS_UF_PASSWD_NOTREQD flag and set a strong password on each account.",
+        controls=["UAE IA T5.3.1", "CBUAE Art 8.6.3"],
+        references=["MITRE ATT&CK T1078"], affected=rows)]
+
+
+def detect_password_in_description(ev: Evidence) -> list[Finding]:
+    rows = []
+    for p in ev.principals:
+        if p.kind is not Kind.USER or not p.description:
+            continue
+        if _DESC_CRED_RE.search(p.description):
+            rows.append(f'{p.name}: "{p.description.strip()[:90]}"')
+    rows = sorted(set(rows))
+    if not rows:
+        return []
+    return [Finding(
+        id="cred-desc-password", title="Possible passwords in account descriptions",
+        impact=75, effort="trivial", category="Credentials",
+        technique="T1552.001 Unsecured Credentials",
+        summary=f"{len(rows)} account(s) appear to store a password in a description/notes field",
+        attack="The description and notes attributes are readable by any authenticated user, so a "
+               "credential left here can be retrieved with a single LDAP query and used directly.",
+        fix="Remove the credential from the attribute and rotate the exposed password; review who "
+            "populated it and why.",
+        controls=["UAE IA T5.3.1", "CBUAE Art 8.6.3"],
+        references=["MITRE ATT&CK T1552.001"], affected=rows)]
+
+
+def detect_shadow_admin(ev: Evidence) -> list[Finding]:
+    from collections import deque
+    by_sid = {p.sid: p for p in ev.principals if p.sid}
+
+    def rid(s):
+        return s.rsplit("-", 1)[-1] if s and "-" in s else None
+
+    priv = set()
+    for p in ev.principals:
+        if p.kind is Kind.GROUP and p.sid:
+            nm = (p.name or "").upper()
+            if (rid(p.sid) in _PRIV_GROUP_RIDS or p.high_value
+                    or any(d in nm for d in _DANGEROUS_GROUP_NAMES)):
+                priv.add(p.sid)
+    if not priv:
+        return []
+
+    found: dict[str, list[str]] = {}       # member SID -> shortest path to a priv group
+    for gsid in priv:
+        gname = by_sid[gsid].name if gsid in by_sid else gsid
+        q = deque([(gsid, [gname])])
+        seen = {gsid}
+        while q:
+            cur, path = q.popleft()
+            for msid in ev.group_members.get(cur, []):
+                if msid in seen:
+                    continue
+                seen.add(msid)
+                mp = by_sid.get(msid)
+                mname = mp.name if mp else msid
+                newpath = path + [mname]
+                is_group = mp.kind is Kind.GROUP if mp else False
+                default = (_is_default_admin(mname) or rid(msid) == "500"
+                           or (is_group and rid(msid) in _PRIV_GROUP_RIDS))
+                if not default and (msid not in found or len(newpath) < len(found[msid])):
+                    found[msid] = newpath
+                if is_group:
+                    q.append((msid, newpath))
+    rows = sorted(" -> ".join(reversed(p)) for p in found.values())
+    if not rows:
+        return []
+    return [Finding(
+        id="priv-shadow-admin", title="Shadow admins via privileged group membership",
+        impact=85, effort="low", category="Privileged access",
+        technique="T1078.002 Domain Accounts",
+        summary=f"{len(rows)} non-default principal(s) reach a privileged group",
+        attack="Each principal is an effective member of a tier-0 or DC-privileged group - "
+               "directly or through nested groups - so compromising it inherits that group's "
+               "privileges. Indirect paths are easily missed in a manual membership review.",
+        fix="Review membership of privileged groups, remove group nesting and unexpected members, "
+            "and keep tier-0 group membership flat and minimal.",
+        controls=["UAE IA T5.2.3", "UAE IA T5.2.4", "CBUAE Art 8.6.3"],
+        references=["MITRE ATT&CK T1078.002"], affected=rows)]
 
 
 def detect_smb(ev: Evidence) -> list[Finding]:
@@ -353,7 +493,9 @@ def spray_budget(ev: Evidence) -> dict | None:
 
 ALL_DETECTORS = [
     detect_adcs, detect_acls, detect_kerberoast, detect_asrep,
-    detect_delegation, detect_smb, detect_pwned, detect_policy,
+    detect_delegation, detect_rbcd, detect_shadow_admin,
+    detect_passwd_notreqd, detect_password_in_description,
+    detect_smb, detect_pwned, detect_policy,
 ]
 
 
